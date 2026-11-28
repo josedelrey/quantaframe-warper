@@ -1,9 +1,12 @@
 """Dense optical flow guidance for cumulative codec warping."""
 
+import tempfile
+from pathlib import Path
+
 import cv2
 import numpy as np
-from PIL import Image
 
+from .frames import flow_size, read_gray
 from .motion import vector_field
 
 
@@ -31,8 +34,8 @@ def consistent_pull(estimator, previous, current):
 def merge_fields(codec, flow, valid, blend):
     """Fill missing vectors first, then optionally blend covered pixels."""
     missing = np.isnan(codec[..., 0])
-    codec[missing] = 0
-    codec[missing & valid] = flow[missing & valid]
+    codec[missing & ~valid] = 0
+    cv2.copyTo(flow, (missing & valid).astype(np.uint8), codec)
     if blend:
         covered = ~missing & valid
         codec[covered] = (1 - blend) * codec[covered] + blend * flow[covered]
@@ -40,26 +43,18 @@ def merge_fields(codec, flow, valid, blend):
 
 
 class FlowGuide:
-    """Session-local DIS estimates shared by preview and full-resolution rendering."""
+    """Session-local DIS estimates for full-resolution rendering."""
 
     def __init__(self, root, width, height, blend=0):
         self.root = root
         self.width, self.height = width, height
-        scale = min(1, 960 / max(self.width, self.height))
-        self.flow_size = (
-            max(16, round(self.width * scale)),
-            max(16, round(self.height * scale)),
-        )
+        self.flow_size = flow_size(width, height)
         self.flow = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_FAST)
         self.blend = blend
         self.last_gray = None
 
     def _gray(self, index):
-        with Image.open(self.root / f"{index}.png") as image:
-            gray = np.asarray(image.convert("L"))
-        if gray.shape[::-1] != self.flow_size:
-            gray = cv2.resize(gray, self.flow_size, interpolation=cv2.INTER_AREA)
-        return gray
+        return read_gray(self.root, index, self.width, self.height)
 
     def _estimate(self, index):
         if self.last_gray is not None and self.last_gray[0] == index - 1:
@@ -77,17 +72,24 @@ class FlowGuide:
                 flow, valid = cached["flow"], cached["valid"]
         else:
             flow, valid = self._estimate(index)
-            temporary = path.with_suffix(".tmp")
+            temporary = None
             try:
-                with temporary.open("wb") as output:
+                with tempfile.NamedTemporaryFile(dir=self.root, delete=False) as output:
+                    temporary = output.name
                     np.savez(output, flow=flow, valid=valid)
-                temporary.replace(path)
+                Path(temporary).replace(path)
             finally:
-                temporary.unlink(missing_ok=True)
+                if temporary is not None:
+                    Path(temporary).unlink(missing_ok=True)
         return flow, valid
 
-    def motion_field(self, index, size):
+    def motion_field(self, index, size, backend=None):
         flow, valid = self._cached_flow(index)
+        vectors = np.load(self.root / f"{index}.npy", allow_pickle=False)
+        if backend is not None and backend.is_cuda:
+            return backend.motion_field(
+                vectors, (self.width, self.height), size, flow, valid, self.blend
+            )
         width, height = size
         if size != self.flow_size:
             flow = cv2.resize(flow, size, interpolation=cv2.INTER_LINEAR)
@@ -100,7 +102,6 @@ class FlowGuide:
                 )
                 >= 1.0 - 1e-6
             )
-        vectors = np.load(self.root / f"{index}.npy", allow_pickle=False)
         scale = (width / self.width, height / self.height)
         codec = vector_field(vectors, width, height, scale, missing=np.nan)
         return merge_fields(codec, flow, valid, self.blend)

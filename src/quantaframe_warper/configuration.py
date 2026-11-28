@@ -42,6 +42,8 @@ class Placement:
     scale: float = 1
     rotation: float = 0
     strength: float = 1
+    transport: str = "warp"
+    recovery: float = 0.15
 
     def __post_init__(self):
         if not isinstance(self.asset, str) or not self.asset:
@@ -52,6 +54,9 @@ class Placement:
             _number(name, getattr(self, name))
         _number("scale", self.scale, 0.001, 100)
         _number("strength", self.strength, -20, 20)
+        if self.transport not in ("warp", "material", "pixels"):
+            raise ValueError("transport must be warp, material or pixels")
+        _number("recovery", self.recovery, 0, 1)
 
 
 @dataclass(frozen=True)
@@ -101,4 +106,3 @@ class Project:
         data = asdict(self)
         data["placements"] = list(data["placements"])
         return data
-

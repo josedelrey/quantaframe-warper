@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 from PIL import Image
 
 from .. import Engine, Project
+from ..backend import get_backend
 
 STATIC = Path(__file__).parent
 LOG = logging.getLogger(__name__)
@@ -30,6 +31,31 @@ class Workbench:
         self.job = None
         self.worker = None
         self.closed = threading.Event()
+        self.backend_mode = os.environ.get("QUANTAFRAME_BACKEND", "auto")
+        self.gpu_available = None
+
+    def backend_status(self):
+        if self.gpu_available is None:
+            self.gpu_available = (
+                self.engine is not None and self.engine.backend == "cuda"
+            ) or get_backend("auto").is_cuda
+        active = self.backend_mode
+        if self.engine is not None:
+            active = self.engine.backend
+        elif active in ("auto", "cuda"):
+            active = "cuda" if self.gpu_available else "cpu"
+        return {"backend": active, "gpu_available": self.gpu_available}
+
+    def set_backend(self, mode):
+        if mode not in ("cpu", "cuda"):
+            raise ValueError("Choose CPU or GPU")
+        if mode == "cuda" and not self.backend_status()["gpu_available"]:
+            raise ValueError("GPU backend is unavailable")
+        if self.engine is not None:
+            self.engine.set_backend(mode)
+        self.backend_mode = mode
+        LOG.info("Workbench backend set to %s", mode)
+        return self.backend_status()
 
     def start_prepare(self, data):
         # Validation is immediate. Expensive decoding runs outside the HTTP request.
@@ -92,7 +118,9 @@ class Workbench:
             if self.job and self.job["state"] == "running":
                 raise ValueError("Another task is already running")
             job_id = secrets.token_hex(8)
-            self.job = dict(id=job_id, state="running", phase="export", completed=0, total=0)
+            self.job = dict(
+                id=job_id, state="running", phase="export", completed=0, total=0
+            )
 
         def run():
             try:
@@ -105,9 +133,15 @@ class Workbench:
                         with self.job_lock:
                             self.job.update(phase=phase, completed=index)
 
-                    self.engine.export(project, path, progress=progress)
+                    encoder = "libx264" if self.engine.backend == "cpu" else None
+                    self.engine.export(
+                        project, path, progress=progress, encoder=encoder
+                    )
+                    backend = self.engine.backend
                 with self.job_lock:
-                    self.job.update(state="done", result={"saved": path})
+                    self.job.update(
+                        state="done", result={"saved": path, "backend": backend}
+                    )
                 LOG.info("Export complete: %s", path)
             except Exception as error:
                 LOG.exception("Export %s failed", job_id)
@@ -119,12 +153,32 @@ class Workbench:
         return {"id": job_id}
 
     def ensure_engine(self, project, progress=None):
-        if self.engine is None or self.engine.video != Path(project.video).resolve():
+        video = Path(project.video).resolve()
+        identity = (
+            self.engine._cache_identity(True, None, None)
+            if self.engine is not None and self.engine.video == video
+            else None
+        )
+        if (
+            self.engine is None
+            or self.engine.video != video
+            or identity != self.engine_identity
+        ):
             LOG.info("Opening video: %s", project.video)
-            engine = Engine(project.video, progress=progress, playback=True)
+            cache_root = Path(
+                os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
+            )
+            engine = Engine(
+                project.video,
+                progress=progress,
+                playback=True,
+                cache_dir=cache_root / "quantaframe-warper",
+                backend=self.backend_mode,
+            )
             if self.engine:
                 self.engine.close()
             self.engine = engine
+            self.engine_identity = engine._cache_identity(True, None, None)
 
     def call(self, method, data):
         if method == "prepare_start":
@@ -137,6 +191,10 @@ class Workbench:
                     raise ValueError("Unknown import job")
                 return dict(self.job)
         with self.lock:
+            if method == "backend_status":
+                return self.backend_status()
+            if method == "backend_set":
+                return self.set_backend(data.get("backend"))
             if method == "asset":
                 with Image.open(data["path"]) as image:
                     if image.format != "PNG":
@@ -146,9 +204,10 @@ class Workbench:
                     buffer = BytesIO()
                     image.save(buffer, format="PNG")
                 return {
-                    "width": width, "height": height,
+                    "width": width,
+                    "height": height,
                     "url": "data:image/png;base64,"
-                    + base64.b64encode(buffer.getvalue()).decode()
+                    + base64.b64encode(buffer.getvalue()).decode(),
                 }
             project = Project.from_dict(data["project"])
             self.ensure_engine(project)
@@ -160,7 +219,8 @@ class Workbench:
                 image.save(buffer, format="PNG", compress_level=1)
                 return {
                     "url": "data:image/png;base64,"
-                    + base64.b64encode(buffer.getvalue()).decode()
+                    + base64.b64encode(buffer.getvalue()).decode(),
+                    "backend": self.engine.backend,
                 }
             if method == "playback":
                 return self.engine.playback_frame(project, data["frame"])

@@ -11,7 +11,20 @@ import pytest
 from PIL import Image
 
 from quantaframe_warper import Engine, Placement, Project
+from quantaframe_warper.backend import CPUBackend
+from quantaframe_warper.ui import server as server_module
 from quantaframe_warper.ui.server import create_server
+
+
+def test_workbench_defaults_to_cpu_without_cuda(monkeypatch):
+    monkeypatch.delenv("QUANTAFRAME_BACKEND")
+    monkeypatch.setattr(server_module, "get_backend", lambda mode: CPUBackend())
+    workbench = server_module.Workbench()
+    expected = {"backend": "cpu", "gpu_available": False}
+    assert workbench.call("backend_status", {}) == expected
+    with pytest.raises(ValueError, match="GPU backend is unavailable"):
+        workbench.call("backend_set", {"backend": "cuda"})
+    assert workbench.call("backend_set", {"backend": "cpu"}) == expected
 
 
 def test_authenticated_workbench_matches_api(media, tmp_path):

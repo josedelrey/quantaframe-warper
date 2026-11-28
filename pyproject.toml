@@ -13,6 +13,13 @@ dependencies = ["av>=16,<18", "numpy>=2,<3", "Pillow>=12,<14", "opencv-python-he
 [project.scripts]
 quantaframe-warper = "quantaframe_warper.cli:main"
 
+[project.optional-dependencies]
+gpu = [
+    "cupy-cuda12x>=13.4,<15",
+    "nvidia-cuda-nvrtc-cu12>=12.8,<13",
+    "nvidia-cuda-runtime-cu12>=12.8,<13",
+]
+
 [dependency-groups]
 dev = ["pytest>=8,<10", "ruff>=0.14,<1"]
 

@@ -21,6 +21,20 @@ npm ci --prefix desktop
 npm start --prefix desktop
 ```
 
+On systems with a compatible NVIDIA driver, install the optional CUDA backend
+with `uv sync --extra gpu`, then start the editor as usual. The **Backend** menu
+defaults to GPU when CUDA is available. Switch to CPU or back to GPU during the
+session without reanalyzing the video. CUDA accelerates playback, seeking and
+rendering for all three transports. CPU mode exports with libx264. GPU mode
+uses NVIDIA NVENC when supported and falls back to libx264 for encoding otherwise.
+Import uses a lossless frame cache and CPU codec analysis. DIS optical flow
+also runs on the CPU and is reused across exports.
+
+To start the editor in CPU mode, launch with
+`QUANTAFRAME_BACKEND=cpu npm start --prefix desktop`.
+The Python API also accepts `backend="cpu"` or `backend="cuda"` on `Engine`,
+and `encoder="libx264"` or `encoder="h264_nvenc"` on `export`.
+
 On Linux, if startup aborts with a `chrome-sandbox` ownership or mode error,
 use this explicit development fallback:
 
@@ -50,6 +64,30 @@ the placement frame and the layer disappears at `start + duration`. Layers compo
 in list order, with later placements on top. Positive rotation is clockwise.
 Strength 1 applies the full hybrid displacement, 0 freezes the layer, and negative
 values reverse displacement. Higher strengths amplify block artifacts.
+
+New desktop placements use **Material memory**, an experimental transport. A persistent mesh
+keeps the original PNG texture through compression and overlapping folds. Motion
+reversal can expose hidden colors again. **Shape recovery** (0 to 1, default 0.15)
+adds soft neighbor constraints that smooth local distortion while following the
+overall compression and rotation. Set it to 0 for minimal recovery. A small minimum
+edge spacing remains to help collapsed regions unfold.
+
+Select **Pixel memory** to move each nontransparent PNG pixel as an independent
+point. Overlapping points keep their colors and subpixel positions. The point
+from the leading side of the original placement is drawn, based on the layer's
+direction of motion. Hidden points can reappear when motion separates them.
+Pixel memory smooths the motion field to reduce gaps at codec block boundaries.
+Each point covers one screen pixel, so expansion or upscaling can leave gaps.
+Shape recovery applies only to Material memory.
+
+Select **Original warp** to use the previous cumulative raster effect.
+
+All transports use codec-only guidance during playback and hybrid optical-flow
+guidance when seeking, editing and exporting. Both memory modes draw original
+PNG colors. PNG transparency still blends with the background, and JPEG playback
+and MP4 encoding can introduce color changes. The overlap order is a 2D estimate
+based on motion direction, so visibility can change abruptly. Shape recovery can
+resist a real compression or cause drift.
 
 The desktop starts the repository's `.venv` Python directly. Set
 `QUANTAFRAME_PYTHON` to override the interpreter. For a browser fallback, run
@@ -109,13 +147,17 @@ with Engine(project.video) as engine:
     engine.export(project, "outputs/warped.mp4")
 ```
 
+The Python API keeps the original warp by default. Pass `transport="material"`
+for Material memory or `transport="pixels"` for Pixel memory to a `Placement`.
+Set `recovery` to adjust shape recovery in Material memory.
+
 `Engine(..., progress=callback)` and
 `engine.export(..., progress=callback)` report `(phase, completed_frames)`.
 The initial `source_frames` callback reports the estimated total instead of a
 completed count. `engine.info["timestamps"]` contains presentation times in seconds
 relative to the first decoded frame.
-An engine is synchronous and owns temporary disk files. Use a context manager,
-and serialize calls to each session. Assets are assumed unchanged during a session.
+An engine is synchronous. Use a context manager and serialize calls to each
+session. Assets are assumed unchanged during a session.
 
 ## Motion-vector decisions
 
@@ -142,18 +184,20 @@ normalization. Native arbitrary-reference vector propagation is deliberately not
 implemented. It would require additional codec-specific reference metadata that
 the public side-data interface does not expose.
 
-Each codec block supplies a destination-to-previous-frame pull map. The engine
-samples all four premultiplied RGBA channels through it using bilinear interpolation
-and transparent borders. Missing codec blocks use dense DIS optical flow computed
+Each codec block supplies a destination-to-previous-frame pull map. Original warp
+samples the previous layer's premultiplied RGBA channels through it using bilinear
+interpolation and transparent borders. The memory transports invert the map
+locally to advance their points. Missing codec blocks use dense DIS optical flow computed
 from the original upright frames at up to 960 pixels on the longest edge.
 A forward/backward consistency check accepts estimates with a round-trip error
 of at most one analysis pixel. Explicit zero codec vectors retain zero movement.
 Missing blocks with rejected flow still hold, so residues can remain near
-disocclusions or scene changes. The previous warped layer is propagated each frame.
-Flow is computed on demand and cached in the temporary session for seeking,
-playback and export. The first pass costs more processing time and the cache
+disocclusions or scene changes.
+Flow is computed on demand and cached for full-resolution
+rendering and export. Playback uses codec vectors alone for speed, so its warping
+can differ from the export. The first flow pass costs more processing time and the cache
 uses additional disk space. Use `Engine(video, optical_flow=False)` for the
-codec-only baseline. Overlapping pull regions can
+codec-only baseline. With Original warp, overlapping pull regions can
 copy pixels and divergent regions can tear holes. Repeated interpolation gradually
 softens detail. These artifacts are part of the experiment.
 
@@ -165,10 +209,14 @@ By default, a sandboxed renderer calls an authenticated loopback Python HTTP ser
 narrow preload bridge opens native file dialogs. The canvas displays frames rendered
 by Python. Seeking, editing and export use the full-resolution `Engine.render()` path.
 
-- Start with short, modest-resolution clips. Decoded RGB PNGs and sparse vector
-  arrays live in a temporary directory until the session closes. Long clips can
-  consume substantial disk space. Preparation is repeated when reopening the app.
-- Playback uses temporary JPEG backgrounds and propagates layers on a preview
+- The desktop retains decoded RGB frames, sparse vectors and flow data across
+  sessions. Uncompressed RGB avoids repeated PNG coding and uses about 25 MB per
+  4K frame. Existing PNG caches can be reused without analyzing the video again.
+  Delete `~/.cache/quantaframe-warper` (or
+  `quantaframe-warper` under `XDG_CACHE_HOME`) to reclaim it. Changed source
+  files are analyzed again. The Python API uses temporary storage unless a
+  `cache_dir` is supplied to `Engine`.
+- Playback uses cached JPEG backgrounds and propagates layers on a preview
   grid capped at 960 pixels on the longest edge. It follows the source timestamps
   and can skip drawing frames when rendering falls behind. Layer propagation
   still runs through each intermediate frame. Pausing keeps the last displayed

@@ -24,13 +24,21 @@ def test_pull_direction_and_missing_coverage():
     np.testing.assert_array_equal(result[64, 81:83], 0)
 
 
-def test_default_flow_replay_and_preview_share_cached_estimates(media, monkeypatch):
+def test_preview_uses_codec_vectors_and_render_uses_flow(media, monkeypatch):
     video, asset = media
     project = Project(str(video), {"red": str(asset)}, (Placement("red", x=32, y=32),))
     with Engine(video, playback=True) as session:
         # Remove codec coverage to expose the default flow path through rendering.
         for index in range(1, 6):
             np.save(session.root / f"{index}.npy", [])
+        with monkeypatch.context() as preview_patch:
+            def unexpected_flow(index, size):
+                pytest.fail(f"Preview requested optical flow for frame {index}")
+
+            preview_patch.setattr(session._flow, "motion_field", unexpected_flow)
+            preview = session.playback_frame(project, 5)
+            session.playback_frame(project, 0)
+            assert session.playback_frame(project, 5) == preview
         initial = session.render(project, 0)
         moved = session.render(project, 5)
 
@@ -44,9 +52,6 @@ def test_default_flow_replay_and_preview_share_cached_estimates(media, monkeypat
             pytest.fail(f"Recomputed cached flow for frame {index}")
 
         monkeypatch.setattr(session._flow, "_estimate", unexpected_recompute)
-        preview = session.playback_frame(project, 5)
-        session.playback_frame(project, 0)
-        assert session.playback_frame(project, 5) == preview
         session.render(project, 0)
         np.testing.assert_array_equal(session.render(project, 5), moved)
 

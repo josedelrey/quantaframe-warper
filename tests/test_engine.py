@@ -36,8 +36,9 @@ def test_real_b_frame_input_vectors_replay_and_export(media, tmp_path):
         np.testing.assert_array_equal(engine.render(project, 5), later)
         engine.render(project, 2)
         np.testing.assert_array_equal(engine.render(project, 5), later)
-        with Image.open(root / "9.png") as image:
-            np.testing.assert_array_equal(engine.render(project, 9), np.asarray(image))
+        with av.open(str(video)) as source:
+            background = list(source.decode(video=0))[9].to_ndarray(format="rgb24")
+        np.testing.assert_array_equal(engine.render(project, 9), background)
         static = replace(
             project, placements=(replace(project.placements[0], strength=0),)
         )
@@ -66,14 +67,52 @@ def test_import_discards_session_when_frame_cache_write_fails(media, monkeypatch
     video, _ = media
     cache_roots = set()
 
-    def fail_save(_image, path, **kwargs):
+    def fail_save(path, *args):
         cache_roots.add(path.parent)
         raise OSError("Disk full")
 
-    monkeypatch.setattr(Image.Image, "save", fail_save)
+    monkeypatch.setattr(engine, "_cache_background", fail_save)
     with pytest.raises(OSError, match="Disk full"):
         Engine(video)
     assert cache_roots and all(not path.exists() for path in cache_roots)
+
+
+def test_persistent_cache_reuse_and_invalidation(media, tmp_path, monkeypatch):
+    video, asset = media
+    cache = tmp_path / "cache"
+    project = Project(str(video), {"red": str(asset)}, (Placement("red"),))
+    with Engine(video, playback=True, cache_dir=cache) as first:
+        root = first.root
+        info = first.info
+        pixels = first.render(project, 3)
+        preview = first.playback_frame(project, 3)
+    assert root.exists()
+    original_prepare = Engine._prepare
+    with monkeypatch.context() as patch:
+
+        def fail_prepare(*args, **kwargs):
+            pytest.fail("A valid cache should avoid preparation")
+
+        patch.setattr(Engine, "_prepare", fail_prepare)
+        with Engine(video, playback=True, cache_dir=cache) as second:
+            assert second.info == info
+            np.testing.assert_array_equal(second.render(project, 3), pixels)
+            assert second.playback_frame(project, 3) == preview
+    (root / "2.npy").unlink()
+    calls = []
+
+    def track_prepare(*args, **kwargs):
+        calls.append(True)
+        return original_prepare(*args, **kwargs)
+
+    monkeypatch.setattr(Engine, "_prepare", track_prepare)
+    with Engine(video, playback=True, cache_dir=cache):
+        pass
+    assert len(calls) == 1
+    video.touch()
+    with Engine(video, playback=True, cache_dir=cache):
+        pass
+    assert len(calls) == 2
 
 
 def test_scaled_playback_replays_skipped_frames_independently(media, monkeypatch):
@@ -94,7 +133,9 @@ def test_scaled_playback_replays_skipped_frames_independently(media, monkeypatch
             assert preview.size == (48, 32)
             r, g, b = preview.getpixel((21, 16))
             assert r > 225 and g < 30 and b < 30
-        assert session.playback_frame(project, 8) == (session.root / "8.jpg").read_bytes()
+        assert (
+            session.playback_frame(project, 8) == (session.root / "8.jpg").read_bytes()
+        )
         np.testing.assert_array_equal(session.render(project, 5), exact)
 
 
@@ -161,7 +202,6 @@ def test_layer_order_start_duration_and_safe_save(media, tmp_path):
         assert engine.render(project, 0)[32, 32].tolist() == [255, 0, 0]
         assert engine.render(project, 2)[32, 32].tolist() == [0, 0, 255]
         assert engine.render(project, 4)[32, 32].tolist() == [255, 0, 0]
-
 
 
 def test_rotated_variable_rate_phone_video_preserves_pixels_and_timing(tmp_path):

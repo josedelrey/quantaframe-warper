@@ -6,14 +6,22 @@ import pytest
 from PIL import Image
 
 
+@pytest.fixture(autouse=True)
+def reference_backend(monkeypatch):
+    # Reference behavior must also be exercised on hosts with working GPUs.
+    monkeypatch.setenv("QUANTAFRAME_BACKEND", "cpu")
+    monkeypatch.setenv("QUANTAFRAME_ENCODER", "libx264")
+
+
 @pytest.fixture
-def media(tmp_path):
+def media(tmp_path, request):
     video = tmp_path / "input.mp4"
     rng = np.random.default_rng(4)
-    texture = rng.integers(0, 256, (64, 96, 3), dtype=np.uint8)
+    width, height = getattr(request, "param", (96, 64))
+    texture = rng.integers(0, 256, (height, width, 3), dtype=np.uint8)
     with av.open(str(video), "w") as output:
         stream = output.add_stream("libx264", rate=24)
-        stream.width, stream.height = 96, 64
+        stream.width, stream.height = width, height
         stream.pix_fmt = "yuv420p"
         stream.options = {"crf": "12", "x264-params": "bframes=2:ref=3:keyint=24"}
         for index in range(12):

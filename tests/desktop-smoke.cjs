@@ -24,6 +24,11 @@ app.on('browser-window-created', (_, window) => {
         console.debug('renderer logging smoke: debug')
         console.info('session redaction smoke: ' + location.href)
         const click = id => document.getElementById(id).click()
+        const backend = document.getElementById('processing-backend')
+        await wait(() => !backend.disabled)
+        const gpu = !backend.options[1].disabled
+        if (backend.value !== (gpu ? 'cuda' : 'cpu')) throw Error('Wrong default backend')
+        if (${process.env.QUANTAFRAME_SMOKE_REQUIRE_GPU === '1'} && !gpu) throw Error('GPU was required for this smoke test')
         click('video'); await wait(() => !busy && document.querySelector('#empty').textContent.includes('Could not load'))
         if (document.querySelector('#empty').hidden || info) throw Error('Import failure was hidden')
         click('video'); await wait(() => !busy && !!info && !rendering)
@@ -48,6 +53,10 @@ app.on('browser-window-created', (_, window) => {
         const transfer = new DataTransfer(); transfer.setData('text/plain','eye.png')
         canvas.dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:transfer,clientX:rect.left+rect.width/2,clientY:rect.top+rect.height/2}))
         await wait(() => !rendering && project.placements.length === 1)
+        if (project.placements[0].duration !== info.frames || document.getElementById('duration').valueAsNumber !== info.frames) {
+          throw Error('New placement duration did not match the video frame count')
+        }
+        if (project.placements[0].transport !== 'material') throw Error('New placement did not use material memory')
         const originalCapture = transform.setPointerCapture.bind(transform); transform.setPointerCapture = () => {}
         transform.dispatchEvent(new PointerEvent('pointerdown',{pointerId:1,clientX:rect.left+rect.width/2,clientY:rect.top+rect.height/2}))
         transform.dispatchEvent(new PointerEvent('pointermove',{pointerId:1,clientX:rect.left+rect.width/2+10,clientY:rect.top+rect.height/2+5}))
@@ -76,6 +85,42 @@ app.on('browser-window-created', (_, window) => {
         document.getElementById('frame').dispatchEvent(new Event('change'))
         await wait(() => !rendering)
         if (before === canvas.toDataURL()) throw Error('Scrubbing did not change preview')
+        const mode = document.getElementById('transport-mode')
+        mode.value = 'warp'; mode.dispatchEvent(new Event('change'))
+        await wait(() => !rendering)
+        if (project.placements[0].transport !== 'warp' || !document.getElementById('recovery').disabled) throw Error('Original warp was not selectable')
+        seek(20); await wait(() => !rendering)
+        click('play'); await wait(() => !playback && !rendering)
+        mode.value = 'material'; mode.dispatchEvent(new Event('change'))
+        await wait(() => !rendering)
+        if (document.getElementById('recovery').disabled) throw Error('Material controls did not return')
+        mode.value = 'pixels'; mode.dispatchEvent(new Event('change'))
+        await wait(() => !rendering)
+        if (project.placements[0].transport !== 'pixels' || !document.getElementById('recovery').disabled) throw Error('Pixel memory was not selectable')
+        seek(20); await wait(() => !rendering)
+        if (!document.getElementById('empty').hidden) throw Error('Pixel memory preview failed')
+        click('play'); await wait(() => !playback && !rendering)
+        if (current !== info.frames - 1) throw Error('Pixel memory playback did not reach the end')
+        if (gpu) {
+          const frame = current, placement = project.placements[0]
+          const savedFetch = window.fetch
+          window.fetch = (url, options) => {
+            if (url === '/api/prepare_start') throw Error('Changing backend reimported the video')
+            return savedFetch(url, options)
+          }
+          const switchBackend = async value => {
+            backend.value = value
+            backend.dispatchEvent(new Event('change'))
+            await wait(() => !busy && !rendering)
+            if (backend.value !== value || current !== frame || project.placements[0] !== placement) {
+              throw Error('Backend switch did not preserve the current edit')
+            }
+          }
+          await switchBackend('cpu')
+          click('export'); await wait(() => !busy && document.querySelector('#status').textContent.startsWith('Exported'))
+          await switchBackend('cuda')
+          window.fetch = savedFetch
+        }
         click('export'); await wait(() => !busy && document.querySelector('#status').textContent.startsWith('Exported'))
         document.querySelector('#layers button').click(); await wait(() => !rendering)
         document.getElementById('frame').value = 20

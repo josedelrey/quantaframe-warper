@@ -70,12 +70,27 @@ def warp(layer, field, strength=1):
     )
 
 
-def place(path, placement, width, height, pixel_scale=(1, 1)):
+def load_texture(path):
     with Image.open(path) as image:
         if image.format != "PNG":
             raise ValueError("Assets must be PNG images")
         rgba = np.asarray(image.convert("RGBA"), dtype=np.float32) / 255
     rgba[..., :3] *= rgba[..., 3:4]
+    return rgba
+
+
+def place_points(points, placement, texture_size, pixel_scale):
+    angle = np.deg2rad(placement.rotation)
+    a, b = np.cos(angle) * placement.scale, np.sin(angle) * placement.scale
+    centered = points - np.asarray(texture_size) / 2
+    return (
+        (centered @ np.array([[a, b], [-b, a]]) + (placement.x, placement.y))
+        * pixel_scale
+    ).astype(np.float32)
+
+
+def place(path, placement, width, height, pixel_scale=(1, 1)):
+    rgba = load_texture(path)
     h, w = rgba.shape[:2]
     # Positive angles are clockwise in screen coordinates. Position is the center.
     angle = np.deg2rad(placement.rotation)
@@ -99,7 +114,25 @@ def place(path, placement, width, height, pixel_scale=(1, 1)):
 
 
 def composite(background, layers):
-    result = background.astype(np.float32) / 255
+    regions = []
     for layer in layers:
-        result = layer[..., :3] + result * (1 - layer[..., 3:4])
-    return np.clip(np.rint(result * 255), 0, 255).astype(np.uint8)
+        # Layers are premultiplied, so transparent areas contribute no color.
+        x, y, width, height = cv2.boundingRect((layer[..., 3] > 0).astype(np.uint8))
+        if width and height:
+            regions.append((layer, x, y, width, height))
+    result = background.copy()
+    if not regions:
+        return result
+    left = min(r[1] for r in regions)
+    top = min(r[2] for r in regions)
+    right = max(r[1] + r[3] for r in regions)
+    bottom = max(r[2] + r[4] for r in regions)
+    working = background[top:bottom, left:right].astype(np.float32) / 255
+    for layer, x, y, width, height in regions:
+        region = np.s_[y - top : y - top + height, x - left : x - left + width]
+        pixels = layer[y : y + height, x : x + width]
+        working[region] = pixels[..., :3] + working[region] * (1 - pixels[..., 3:4])
+    result[top:bottom, left:right] = np.clip(np.rint(working * 255), 0, 255).astype(
+        np.uint8
+    )
+    return result
