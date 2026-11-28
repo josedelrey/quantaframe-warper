@@ -76,8 +76,10 @@ Select **Pixel memory** to move each nontransparent PNG pixel as an independent
 point. Overlapping points keep their colors and subpixel positions. The point
 from the leading side of the original placement is drawn, based on the layer's
 direction of motion. Hidden points can reappear when motion separates them.
-Pixel memory smooths the motion field to reduce gaps at codec block boundaries.
-Each point covers one screen pixel, so expansion or upscaling can leave gaps.
+Pixel memory uses the same pull field as Original warp to carry forward coverage
+with one nearest color per screen pixel. Tracked points draw over that coverage
+in overlap order. This covers many gaps during expansion while keeping the
+hidden points independent.
 Shape recovery applies only to Material memory.
 
 Select **Original warp** to use the previous cumulative raster effect.

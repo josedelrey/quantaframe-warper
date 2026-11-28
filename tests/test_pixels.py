@@ -32,18 +32,20 @@ def test_overlap_order_reverses_and_hidden_pixels_reappear(tmp_path):
     np.testing.assert_array_equal(reversed_pixels[9, 12], [1, 0, 0, 1])
 
     advance(13 + (x - 14) / 4 - x)
-    np.testing.assert_array_equal(pixels.render(), initial)
+    np.testing.assert_array_equal(pixels.points, pixels.start)
+    np.testing.assert_array_equal(pixels.render()[9, 10:12], initial[9, 10:12])
 
 
-def test_pixels_leave_gaps_and_skip_fully_transparent_texels(tmp_path):
+def test_pixel_upscaling_keeps_source_colors_and_transparency(tmp_path):
     path = tmp_path / "pixels.png"
     Image.fromarray(
         np.array([[[255, 0, 0, 128], [0, 255, 0, 0], [0, 0, 255, 255]]], np.uint8)
     ).save(path)
     placement = Placement("pixels", x=8, y=5, scale=2, rotation=90, transport="pixels")
     layer = PixelMemory(path, placement, (16, 12)).render()
-    assert np.count_nonzero(layer[..., 3]) == 2
+    assert np.count_nonzero(layer[..., 3]) == 8
     np.testing.assert_allclose(layer[2, 9], [128 / 255, 0, 0, 128 / 255])
+    np.testing.assert_array_equal(layer[3:5, 9:11], np.zeros((2, 2, 4)))
     np.testing.assert_array_equal(layer[6, 9], [0, 0, 1, 1])
 
 
@@ -72,10 +74,6 @@ def test_pixel_replay_closes_block_boundary_gaps_with_source_colors(media, tmp_p
     field[:, :48, 0] = 2
     field[:, 48:, 0] = -2
     seam = np.s_[29:35, 47]
-
-    raw = PixelMemory(path, placement, size)
-    raw.advance(field)
-    assert not raw.render()[seam][..., 3].any()
 
     with Engine(video, optical_flow=False) as session:
         session._motion_field = lambda *args, **kwargs: field

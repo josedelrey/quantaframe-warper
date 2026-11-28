@@ -2,15 +2,18 @@
 
 import numpy as np
 
+from .backend import CPUBackend
 from .material import advance_points
-from .motion import load_texture, place_points
+from .motion import load_texture, place_points, place_texture
 
 
 class PixelMemory:
     def __init__(self, path, placement, size, pixel_scale=(1, 1), backend=None):
-        self._backend = backend if backend is not None and backend.is_cuda else None
-        self._upload = backend.upload if backend is not None else np.asarray
+        self._backend = backend if backend is not None else CPUBackend()
         texture = load_texture(path)
+        self.pull_layer = self._backend.upload(
+            place_texture(texture, placement, size, pixel_scale, nearest=True)
+        )
         height, width = texture.shape[:2]
         y, x = np.nonzero(texture[..., 3])
         self.colors = texture[y, x]
@@ -28,17 +31,21 @@ class PixelMemory:
         distance = np.linalg.norm(movement)
         if distance > 0.01:
             self.direction = movement / distance
+        # Pull coverage can reuse a source color without creating another point.
+        self.pull_layer = self._backend.warp(
+            self.pull_layer, field, strength, nearest=True
+        )
         self.points = points
 
     def render(self):
-        if self._backend is not None:
+        if self._backend.is_cuda:
             return self._backend.pixels(self)
         width, height = self.size
-        layer = np.zeros((height, width, 4), dtype=np.float32)
+        layer = self.pull_layer.copy()
         x, y = np.floor(self.points + 0.5).T
         visible = np.flatnonzero((x >= 0) & (x < width) & (y >= 0) & (y < height))
         if not visible.size:
-            return self._upload(layer)
+            return layer
 
         vx, vy = x[visible].astype(np.intp), y[visible].astype(np.intp)
         left, top = vx.min(), vy.min()
@@ -57,4 +64,4 @@ class PixelMemory:
             (occupied // region_width + top) * width + occupied % region_width + left
         )
         layer.reshape(-1, 4)[positions] = self.colors[owners[occupied]]
-        return self._upload(layer)
+        return layer

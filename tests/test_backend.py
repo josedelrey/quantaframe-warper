@@ -14,7 +14,7 @@ from PIL import Image
 from quantaframe_warper import Engine, Placement, Project
 from quantaframe_warper import backend as backend_module
 from quantaframe_warper import encoding as encoding_module
-from quantaframe_warper.backend import CPUBackend, CUDABackend, CUDAField, get_backend
+from quantaframe_warper.backend import CUDABackend, CUDAField, get_backend
 from quantaframe_warper.encoding import select_encoder
 from quantaframe_warper.flow import merge_fields
 from quantaframe_warper.material import Material, advance_points
@@ -145,15 +145,15 @@ def test_cuda_fields_preserve_coverage_and_overlap_order(cuda, size):
         np.testing.assert_allclose(cuda.cp.asnumpy(actual.data), expected, atol=1e-5)
 
 
-def test_cuda_motion_smoothing_matches_cpu(cuda):
+def test_cuda_nearest_pull_matches_cpu(cuda):
     rng = np.random.default_rng(34)
-    field = rng.uniform(-5, 5, (31, 49, 2)).astype(np.float32)
+    field = rng.integers(-12, 13, (31, 49, 2)).astype(np.float32) / 4
+    layer = rng.random((31, 49, 4), dtype=np.float32)
     device_field = CUDAField(cuda, cuda.upload(field))
-    for sigma in [(4, 4), (1, 0.8)]:
-        actual = cuda.smooth_field(device_field, *sigma)
-        expected = CPUBackend.smooth_field(field, *sigma)
-        np.testing.assert_allclose(cuda.cp.asnumpy(actual.data), expected, atol=2e-6)
-    np.testing.assert_array_equal(cuda.cp.asnumpy(device_field.data), field)
+    for strength in (-1, 0.5, 1):
+        actual = cuda.warp(cuda.upload(layer), device_field, strength, nearest=True)
+        expected = warp(layer, field, strength, nearest=True)
+        np.testing.assert_array_equal(cuda.cp.asnumpy(actual), expected)
 
 
 def test_cuda_material_retains_colors_after_compression_and_reversal(cuda, tmp_path):

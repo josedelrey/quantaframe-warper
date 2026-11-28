@@ -3,7 +3,6 @@
 import logging
 from pathlib import Path
 
-import cv2
 import numpy as np
 
 from .motion import composite, warp
@@ -18,10 +17,6 @@ class CPUBackend:
     upload = staticmethod(lambda pixels: pixels)
     warp = staticmethod(warp)
     composite = staticmethod(composite)
-
-    @staticmethod
-    def smooth_field(field, sigma_x, sigma_y):
-        return cv2.GaussianBlur(field, (0, 0), sigma_x, sigmaY=sigma_y)
 
 
 class CUDAField:
@@ -84,11 +79,11 @@ class CUDABackend:
     def upload(self, pixels):
         return self.cp.asarray(pixels)
 
-    def warp(self, layer, field, strength):
+    def warp(self, layer, field, strength, *, nearest=False):
         height, width = layer.shape[:2]
         output = self.cp.empty_like(layer)
         self.launch(
-            "warp_rgba",
+            "warp_nearest_rgba" if nearest else "warp_rgba",
             width * height,
             layer,
             field.data,
@@ -164,13 +159,6 @@ class CUDABackend:
         )
         return CUDAField(self, output)
 
-    def smooth_field(self, field, sigma_x, sigma_y):
-        from cupyx.scipy.ndimage import gaussian_filter
-
-        # Mirror at the frame boundary and leave the displacement channels separate.
-        smoothed = gaussian_filter(field.data, (sigma_y, sigma_x, 0), mode="mirror")
-        return CUDAField(self, smoothed)
-
     def material(self, material):
         cp = self.cp
         if not hasattr(material, "_cuda_texture"):
@@ -230,6 +218,7 @@ class CUDABackend:
             width * height,
             owner,
             pixels._cuda_colors,
+            pixels.pull_layer,
             output,
             width * height,
         )

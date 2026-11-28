@@ -43,6 +43,16 @@ extern "C" __global__ void composite_layer(const float* layer, float* result, in
     }
 }
 
+extern "C" __global__ void warp_nearest_rgba(const float4* source, const float2* field,
+    float4* output, int w, int h, float strength) {
+    int p = blockIdx.x * blockDim.x + threadIdx.x;
+    if (p >= w*h) return;
+    int x = __float2int_rn((p % w) + field[p].x * strength);
+    int y = __float2int_rn((p / w) + field[p].y * strength);
+    output[p] = (x >= 0 && x < w && y >= 0 && y < h)
+        ? source[y*w+x] : make_float4(0, 0, 0, 0);
+}
+
 extern "C" __global__ void codec_owners(const int* boxes, int* owner, int w, int h) {
     int i = blockIdx.x;
     int l = boxes[i*4], r = boxes[i*4+1], t = boxes[i*4+2], b = boxes[i*4+3];
@@ -170,10 +180,10 @@ extern "C" __global__ void pixel_owners(const float2* points, const float2* star
     atomicMax(owner+y*w+x, ranked);
 }
 
-extern "C" __global__ void pixel_rgba(const unsigned long long* owner, const float* colors,
-                                      float* output, int n) {
+extern "C" __global__ void pixel_rgba(const unsigned long long* owner, const float4* colors,
+    const float4* coverage, float4* output, int n) {
     int p = blockIdx.x * blockDim.x + threadIdx.x;
     if (p >= n) return;
     unsigned int id = (unsigned int)owner[p];
-    for (int c = 0; c < 4; c++) output[p*4+c] = id ? colors[(id-1)*4+c] : 0;
+    output[p] = id ? colors[id-1] : coverage[p];
 }

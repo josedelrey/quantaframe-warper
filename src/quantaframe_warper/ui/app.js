@@ -8,7 +8,7 @@ let revision = 0, pending = null, rendering = false, drag = null, dirty = false
 const controls = ['start','duration','x','y','scale','rotation','strength','recovery']
 const transportHelp = {
   material:'A flexible mesh keeps hidden colors through compression. Shape recovery smooths local distortion.',
-  pixels:'Pixels move independently. Hidden colors reappear as pixels spread apart, and gaps stay open.'
+  pixels:'Pixels move independently. Hidden colors can reappear as pixels spread apart.'
 }
 const canvas = $('preview'), context = canvas.getContext('2d'), transform = $('transform')
 const assetSizes = {}

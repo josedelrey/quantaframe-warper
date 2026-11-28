@@ -34,7 +34,6 @@ _CACHE_WORKERS = 3
 LOG = logging.getLogger(__name__)
 _PLAYBACK_MAX_EDGE = 960
 _PLAYBACK_JPEG_QUALITY = 88
-_PIXEL_MOTION_SIGMA = 4.0
 _POINT_TRANSPORTS = {"material": Material, "pixels": PixelMemory}
 _ROTATION_CODES = {
     90: cv2.ROTATE_90_COUNTERCLOCKWISE,
@@ -465,7 +464,6 @@ class Engine:
         pixel_scale = (width / self.width, height / self.height)
         for index in range(replay.frame + 1, frame + 1):
             field = None
-            pixel_field = None
             for key, p in enumerate(project.placements):
                 if index == p.start:
                     transport = _POINT_TRANSPORTS.get(p.transport)
@@ -491,15 +489,7 @@ class Engine:
                             index, size, use_flow=use_flow, backend=backend
                         )
                     layer = replay.layers[key]
-                    if isinstance(layer, PixelMemory):
-                        if pixel_field is None:
-                            pixel_field = backend.smooth_field(
-                                field,
-                                _PIXEL_MOTION_SIGMA * pixel_scale[0],
-                                _PIXEL_MOTION_SIGMA * pixel_scale[1],
-                            )
-                        layer.advance(pixel_field, p.strength)
-                    elif isinstance(layer, Material):
+                    if isinstance(layer, (Material, PixelMemory)):
                         layer.advance(field, p.strength)
                     else:
                         replay.layers[key] = backend.warp(layer, field, p.strength)

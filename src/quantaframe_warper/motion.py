@@ -55,7 +55,7 @@ def vector_field(vectors, width, height, pixel_scale=(1, 1), *, missing=0):
     return field
 
 
-def warp(layer, field, strength=1):
+def warp(layer, field, strength=1, *, nearest=False):
     """Pull all four premultiplied channels from the same reference coordinates."""
     h, w = layer.shape[:2]
     xx = np.arange(w, dtype=np.float32)[None, :]
@@ -64,7 +64,7 @@ def warp(layer, field, strength=1):
         layer,
         xx + field[..., 0] * strength,
         yy + field[..., 1] * strength,
-        cv2.INTER_LINEAR,
+        cv2.INTER_NEAREST if nearest else cv2.INTER_LINEAR,
         borderMode=cv2.BORDER_CONSTANT,
         borderValue=0,
     )
@@ -90,7 +90,10 @@ def place_points(points, placement, texture_size, pixel_scale):
 
 
 def place(path, placement, width, height, pixel_scale=(1, 1)):
-    rgba = load_texture(path)
+    return place_texture(load_texture(path), placement, (width, height), pixel_scale)
+
+
+def place_texture(rgba, placement, size, pixel_scale, *, nearest=False):
     h, w = rgba.shape[:2]
     # Positive angles are clockwise in screen coordinates. Position is the center.
     angle = np.deg2rad(placement.rotation)
@@ -106,8 +109,8 @@ def place(path, placement, width, height, pixel_scale=(1, 1)):
     return cv2.warpAffine(
         rgba,
         matrix,
-        (width, height),
-        flags=cv2.INTER_LINEAR,
+        size,
+        flags=cv2.INTER_NEAREST if nearest else cv2.INTER_LINEAR,
         borderMode=cv2.BORDER_CONSTANT,
         borderValue=0,
     )
