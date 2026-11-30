@@ -101,6 +101,43 @@ app.on('browser-window-created', (_, window) => {
         if (!document.getElementById('empty').hidden) throw Error('Pixel memory preview failed')
         click('play'); await wait(() => !playback && !rendering)
         if (current !== info.frames - 1) throw Error('Pixel memory playback did not reach the end')
+        seek(20); await wait(() => !rendering)
+        mode.value = 'paint'; mode.dispatchEvent(new Event('change'))
+        await wait(() => !rendering)
+        const paintSettings = document.getElementById('paint-settings')
+        if (paintSettings.hidden || current !== 20) throw Error('Paint controls or frame did not load')
+        const layers = document.getElementById('paint_layers')
+        if (layers.valueAsNumber !== 1 || layers.disabled) throw Error('Wrong default particle layers')
+        layers.value = 2; layers.dispatchEvent(new Event('change'))
+        await wait(() => !rendering)
+        if (project.placements[0].paint_layers !== 2 || current !== 20) throw Error('Particle layers did not apply')
+        for (const [key, value] of [['viscosity', .8], ['cohesion', .6], ['inertia', .4]]) {
+          const input = document.getElementById(key)
+          input.value = value
+          input.dispatchEvent(new Event('change'))
+          await wait(() => !rendering)
+          if (project.placements[0][key] !== value || current !== 20) throw Error('Paint setting did not apply in place')
+        }
+        const recovery = document.getElementById('recovery')
+        if (recovery.disabled || recovery.valueAsNumber !== 0) throw Error('Paint recovery was not editable')
+        recovery.value = .65
+        recovery.dispatchEvent(new Event('change'))
+        await wait(() => !rendering)
+        if (project.placements[0].paint_recovery !== .65 || project.placements[0].recovery !== .15 || current !== 20) {
+          throw Error('Paint recovery did not apply separately from Cloth at the current frame')
+        }
+        const coverage = document.getElementById('paint-coverage')
+        if (coverage.value !== 'particles' || coverage.disabled) throw Error('Original paint coverage was not selected')
+        coverage.value = 'motion'; coverage.dispatchEvent(new Event('change'))
+        await wait(() => !rendering)
+        if (project.placements[0].paint_coverage !== 'motion' || current !== 20) throw Error('Motion fill did not apply')
+        coverage.value = 'particles'; coverage.dispatchEvent(new Event('change'))
+        await wait(() => !rendering)
+        if (project.placements[0].paint_coverage !== 'particles') throw Error('Cannot return to particle coverage')
+        coverage.value = 'motion'; coverage.dispatchEvent(new Event('change'))
+        await wait(() => !rendering)
+        click('play'); await wait(() => !playback && !rendering)
+        if (current !== info.frames - 1 || !document.getElementById('empty').hidden) throw Error('Paint playback failed')
         if (gpu) {
           const frame = current, placement = project.placements[0]
           const savedFetch = window.fetch
@@ -125,6 +162,18 @@ app.on('browser-window-created', (_, window) => {
         document.querySelector('#layers button').click(); await wait(() => !rendering)
         document.getElementById('frame').value = 20
         document.getElementById('frame').dispatchEvent(new Event('change')); await wait(() => !rendering)
+        const source = project.placements[0]
+        const target = {...source, start:1, duration:12, x:4, y:8, scale:.5, rotation:42,
+          brightness:.3, contrast:.8, saturation:.7, hue:35, opacity:.4,
+          strength:-1, transport:'warp', recovery:.3, viscosity:.2, cohesion:.1,
+          inertia:.9, paint_recovery:.5, paint_coverage:'particles', paint_layers:1}
+        const individual = ['start','duration','x','y','scale','rotation','brightness','contrast','saturation','hue','opacity']
+        const shared = ['strength','transport','recovery','viscosity','cohesion','inertia','paint_recovery','paint_coverage','paint_layers']
+        const original = Object.fromEntries(individual.map(key => [key,target[key]]))
+        project.placements.push(target); selected = 0; sync(); click('apply-all')
+        for (const key of individual) if (target[key] !== original[key]) throw Error('Apply all changed individual setting ' + key)
+        for (const key of shared) if (target[key] !== source[key]) throw Error('Apply all did not copy ' + key)
+        project.placements.pop(); sync(); requestRender(); await wait(() => !rendering)
         return {frames:info.frames,placements:project.placements.length,bridge:!!window.desktop,status:document.querySelector('#status').textContent}
       })()`)
       fs.writeFileSync(path.join(demo,'ui-smoke.png'),(await window.webContents.capturePage()).toPNG())

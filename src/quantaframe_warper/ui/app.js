@@ -3,11 +3,53 @@ const $ = id => document.getElementById(id)
 const token = new URLSearchParams(location.search).get('token')
 let project = {version:1,video:'',assets:{},placements:[]}
 let info, selected = -1, current = 0, playback = null, busy = false
+let selection = new Set(), anchor = -1, projectPath = null
+let layerDrag = null, suppressLayerClick = false
 let backendState
 let revision = 0, pending = null, rendering = false, drag = null, dirty = false
-const controls = ['start','duration','x','y','scale','rotation','strength','recovery']
+const paintDefaults = {viscosity:0.55,cohesion:0.25,inertia:0.2,paint_layers:1}
+const paintControls = Object.keys(paintDefaults)
+const colorDefaults = {brightness:0,contrast:1,saturation:1,hue:0,opacity:1}
+const controls = ['start','duration','x','y','scale','rotation','strength','recovery',...paintControls,...Object.keys(colorDefaults)]
+const sliderRanges = {
+  start:[0,1,1], duration:[1,1,1], x:[-100,100,1], y:[-100,100,1],
+  scale:[0.001,5,0.001], rotation:[-360,360,1], strength:[-20,20,0.1],
+  recovery:[0,1,0.01], paint_layers:[1,8,1], viscosity:[0,1,0.01],
+  cohesion:[0,1,0.01], inertia:[0,1,0.01], brightness:[-1,1,0.01],
+  contrast:[0,2,0.01], saturation:[0,2,0.01], hue:[-180,180,1], opacity:[0,1,0.01]
+}
+for (const key of controls) {
+  const number = $(key), label = number.parentElement
+  const row = document.createElement('span'), slider = document.createElement('input')
+  row.className = 'numeric-control'
+  slider.type = 'range'; slider.id = `${key}-slider`
+  ;[slider.min, slider.max, slider.step] = sliderRanges[key]
+  slider.setAttribute('aria-label', label.childNodes[0].textContent.trim())
+  label.insertBefore(row, number); row.append(slider, number)
+  slider.oninput = () => { number.value = slider.value; number.dispatchEvent(new Event('change')) }
+}
+function syncSliders() {
+  for (const key of controls) {
+    const number = $(key), slider = $(`${key}-slider`)
+    let [min,max] = sliderRanges[key]
+    if (info) {
+      if (key === 'start') max = info.frames - 1
+      if (key === 'duration') max = Math.max(info.frames, Number(number.value) || 0)
+      if (key === 'x' || key === 'y') {
+        const dimension = key === 'x' ? info.width : info.height
+        min = -dimension; max = dimension * 2
+      }
+    }
+    const value = number.valueAsNumber
+    if (Number.isFinite(value)) { min = Math.min(min,value); max = Math.max(max,value) }
+    if (max <= min) max = min + 1
+    slider.min = min; slider.max = max; slider.disabled = number.disabled
+    if (Number.isFinite(value)) slider.value = value
+  }
+}
 const transportHelp = {
   material:'A flexible mesh keeps hidden colors through compression. Shape recovery smooths local distortion.',
+  paint:'Paint moves in streaks. Nearby particles share motion while keeping their own colors.',
   pixels:'Pixels move independently. Hidden colors can reappear as pixels spread apart.'
 }
 const canvas = $('preview'), context = canvas.getContext('2d'), transform = $('transform')
@@ -58,20 +100,90 @@ function sync() {
   syncTimeline()
   $('time').textContent = `/ ${info ? info.frames - 1 : 0}`
   const p = project.placements[selected]
-  for (const key of controls) { $(key).disabled = !p || busy; $(key).value = p ? p[key] : '' }
+  for (const key of controls) { $(key).disabled = !p || busy; $(key).value = p ? (p[key] ?? paintDefaults[key] ?? colorDefaults[key] ?? (key === 'recovery' ? 0.15 : '')) : '' }
   $('transport-mode').disabled = !p || busy
   $('transport-mode').value = p ? (p.transport || 'warp') : 'material'
-  $('recovery').disabled = !p || busy || p.transport !== 'material'
+  $('recovery').disabled = !p || busy || !['material','paint'].includes(p.transport)
+  if (p?.transport === 'paint') $('recovery').value = p.paint_recovery ?? 0
+  $('paint-settings').hidden = p?.transport !== 'paint'
+  $('paint-coverage').disabled = busy || p?.transport !== 'paint'
+  $('paint-coverage').value = p?.paint_coverage ?? 'particles'
+  for (const key of paintControls) $(key).disabled = busy || p?.transport !== 'paint'
+  syncSliders()
   const help = p && transportHelp[p.transport]
   $('transport-help').hidden = !help
   $('transport-help').textContent = help || ''
   $('layers').replaceChildren()
-  project.placements.forEach((p,index) => {
-    const button = document.createElement('button')
+  project.placements.map((p,index) => ({p,index})).reverse().forEach(({p,index}) => {
+    const row = document.createElement('div'), button = document.createElement('button'), remove = document.createElement('button')
+    row.className = `layer-row${selection.has(index) ? ' selected' : ''}`
+    row.dataset.index = index
+    button.className = 'layer-name'
     button.textContent = `${index + 1}. ${p.asset} @ ${p.start}`
-    button.className = selected === index ? 'selected' : ''
-    button.onclick = () => { if (busy) return; stop(); selected = index; current = p.start; sync(); requestRender() }
-    $('layers').append(button)
+    button.title = 'Select or drag to reorder'
+    button.onclick = event => {
+      if (busy || suppressLayerClick) return
+      stop()
+      if (event.shiftKey && anchor >= 0) {
+        selection = new Set(Array.from({length:Math.abs(index-anchor)+1}, (_,i) => Math.min(index,anchor)+i))
+      } else if (event.ctrlKey || event.metaKey) {
+        if (selection.has(index)) selection.delete(index); else selection.add(index)
+        anchor = index
+      } else { selection = new Set([index]); anchor = index }
+      selected = selection.has(index) ? index : (selection.values().next().value ?? -1)
+      if (selected >= 0) current = project.placements[selected].start
+      sync(); requestRender()
+    }
+    remove.className = 'layer-remove'; remove.textContent = '×'
+    remove.setAttribute('aria-label', `Remove ${p.asset} layer`)
+    remove.disabled = busy
+    remove.onclick = () => removeLayers(new Set([index]))
+    button.onpointerdown = event => {
+      if (busy || event.button !== 0) return
+      layerDrag = {pointer:event.pointerId, x:event.clientX, y:event.clientY, index, active:false}
+      button.setPointerCapture(event.pointerId)
+    }
+    button.onpointermove = event => {
+      if (!layerDrag || layerDrag.pointer !== event.pointerId || busy) return
+      if (!layerDrag.active) {
+        if (Math.hypot(event.clientX-layerDrag.x,event.clientY-layerDrag.y) < 5) return
+        if (!selection.has(index)) { selection = new Set([index]); selected = anchor = index }
+        Object.assign(layerDrag, {active:true,
+          items:[...selection].sort((a,b) => b-a).map(i => project.placements[i]),
+          selected:project.placements[selected], anchor:project.placements[anchor]})
+        for (const element of $('layers').children) element.classList.toggle('selected', selection.has(Number(element.dataset.index)))
+      }
+      const target = document.elementFromPoint(event.clientX,event.clientY)?.closest('.layer-row')
+      for (const element of $('layers').children) element.classList.remove('drop-before','drop-after')
+      layerDrag.target = target
+      if (target) {
+        layerDrag.after = event.clientY >= target.getBoundingClientRect().top + target.offsetHeight / 2
+        target.classList.add(layerDrag.after ? 'drop-after' : 'drop-before')
+      }
+    }
+    button.onpointerup = event => {
+      if (!layerDrag || layerDrag.pointer !== event.pointerId) return
+      if (layerDrag.active) {
+        suppressLayerClick = true
+        setTimeout(() => { suppressLayerClick = false },0)
+        if (layerDrag.target) {
+          const targetIndex = Number(layerDrag.target.dataset.index)
+          const visual = [...project.placements].reverse()
+          let insertion = visual.indexOf(project.placements[targetIndex]) + (layerDrag.after ? 1 : 0)
+          insertion -= visual.slice(0,insertion).filter(item => layerDrag.items.includes(item)).length
+          const remaining = visual.filter(item => !layerDrag.items.includes(item))
+          remaining.splice(insertion,0,...layerDrag.items)
+          project.placements = remaining.reverse()
+          selected = project.placements.indexOf(layerDrag.selected)
+          anchor = project.placements.indexOf(layerDrag.anchor)
+          selection = new Set(layerDrag.items.map(item => project.placements.indexOf(item)))
+          dirty = true; stop(); requestRender()
+        }
+        layerDrag = null; sync()
+      } else layerDrag = null
+    }
+    button.onpointercancel = () => { layerDrag = null; sync() }
+    row.append(button, remove); $('layers').append(row)
   })
 }
 async function library() {
@@ -107,7 +219,7 @@ async function prepare() {
   canvas.width = info.width; canvas.height = info.height
   canvas.style.aspectRatio = `${info.width} / ${info.height}`
   $('timeline').max = $('frame').max = info.frames - 1
-  current = 0; selected = -1
+  current = 0; selected = -1; selection.clear(); anchor = -1
   sync(); notice('Rendering first frame…'); requestRender()
   status(`${info.width} × ${info.height} · ${info.frames} frames · ${info.fps.toFixed(3)} fps · ${info.vectors} codec vectors`)
 }
@@ -192,9 +304,10 @@ $('play').onclick = () => {
 }
 $('video').onclick = () => action(async () => {
   const [path] = await choose('video'); if (!path) return
+  if (dirty && !confirm('Discard unsaved changes?')) return
   const previous = project
   project = {version:1,video:path,assets:project.assets,placements:[]}
-  try { await prepare(); dirty = true } catch (error) { project = previous; throw error }
+  try { await prepare(); projectPath = null; dirty = true } catch (error) { project = previous; throw error }
 })
 $('processing-backend').onchange = event => {
   const backend = event.target.value
@@ -240,27 +353,46 @@ $('export').onclick = () => action(async () => {
     }
   } finally { progress.hidden = true }
 })
-$('remove').onclick = () => {
-  if (busy || selected < 0) return
-  stop()
-  project.placements.splice(selected,1); selected = -1; dirty = true; sync(); requestRender()
+function removeLayers(indices) {
+  if (busy || !indices.size) return
+  const keepSelection = [...selection].filter(index => !indices.has(index)).map(index => project.placements[index])
+  const previous = project.placements[selected], previousAnchor = project.placements[anchor]
+  project.placements = project.placements.filter((_,index) => !indices.has(index))
+  selection = new Set(keepSelection.map(item => project.placements.indexOf(item)))
+  selected = project.placements.indexOf(previous)
+  if (selected < 0) selected = selection.values().next().value ?? -1
+  anchor = project.placements.indexOf(previousAnchor)
+  if (anchor < 0) anchor = selected
+  dirty = true; stop(); sync(); requestRender()
 }
 for (const key of controls) $(key).onchange = () => {
   if (busy || selected < 0) return
-  const p = project.placements[selected], value = Number($(key).value)
+  const p = project.placements[selected], value = $(key).valueAsNumber
   if (!Number.isFinite(value) || (['start','duration'].includes(key) && !Number.isInteger(value)) ||
       (key === 'start' && (value < 0 || value >= info.frames)) ||
       (key === 'duration' && value < 1) || (key === 'scale' && (value < .001 || value > 100)) ||
-      (key === 'recovery' && (value < 0 || value > 1)) ||
-      (key === 'strength' && Math.abs(value) > 20)) { sync(); return }
-  p[key] = value; current = p.start; dirty = true; stop(); sync(); requestRender()
+      (key === 'paint_layers' && (!Number.isInteger(value) || value < 1 || value > 8)) ||
+      ((key === 'recovery' || (paintControls.includes(key) && key !== 'paint_layers')) && (value < 0 || value > 1)) ||
+      (key === 'strength' && Math.abs(value) > 20) ||
+      (key === 'brightness' && Math.abs(value) > 1) ||
+      (['contrast','saturation'].includes(key) && (value < 0 || value > 2)) ||
+      (key === 'hue' && Math.abs(value) > 180) || (key === 'opacity' && (value < 0 || value > 1))) { sync(); return }
+  const setting = key === 'recovery' && p.transport === 'paint' ? 'paint_recovery' : key
+  p[setting] = value
+  if (key !== 'recovery' && !paintControls.includes(key) && !(key in colorDefaults)) current = p.start
+  dirty = true; stop(); sync(); requestRender()
 }
 $('transport-mode').onchange = () => {
   if (busy || selected < 0) return
   const p = project.placements[selected]
   p.transport = $('transport-mode').value
   p.recovery ??= 0.15
-  current = p.start; dirty = true; stop(); sync(); requestRender()
+  dirty = true; stop(); sync(); requestRender()
+}
+$('paint-coverage').onchange = () => {
+  if (busy || selected < 0) return
+  project.placements[selected].paint_coverage = $('paint-coverage').value
+  dirty = true; stop(); sync(); requestRender()
 }
 function frameGeometry() {
   const rect = canvas.getBoundingClientRect()
@@ -278,12 +410,15 @@ function point(event) {
   return {x:(event.clientX - left) / xScale, y:(event.clientY - top) / yScale}
 }
 canvas.ondragover = event => { if (info && !busy) event.preventDefault() }
-canvas.ondrop = event => {
+canvas.ondrop = async event => {
   event.preventDefault(); if (!info || busy) return
-  const asset = event.dataTransfer.getData('text/plain'); if (!(asset in project.assets)) return
   const {x,y} = point(event)
+  const path = event.dataTransfer.getData('application/x-qfw-path')
+  let asset = event.dataTransfer.getData('text/plain')
+  if (path) { try { asset = await addAsset(path) } catch (error) { failure(error); return } }
+  if (!(asset in project.assets)) return
   stop(); project.placements.push({asset,start:current,duration:info.frames,x,y,scale:1,rotation:0,strength:1,transport:'material',recovery:0.15})
-  selected = project.placements.length - 1; dirty = true; sync(); requestRender()
+  selected = project.placements.length - 1; selection = new Set([selected]); anchor = selected; dirty = true; sync(); requestRender()
 }
 function updateTransform() {
   const p = project.placements[selected], size = p && assetSizes[p.asset]
@@ -297,19 +432,31 @@ function updateTransform() {
     top:`${top - stage.top + p.y * yScale - height / 2}px`,
     transform:`rotate(${p.rotation}deg)`})
 }
+async function selectAt(event) {
+  if (!info || busy || event.button !== 0) return false
+  const xy = point(event), frame = current, ticket = revision
+  const {index} = await api('hit_test', {project, frame, ...xy})
+  if (ticket !== revision || frame !== current || index === null) return false
+  selected = index; selection = new Set([index]); anchor = index
+  sync()
+  return true
+}
+canvas.onpointerdown = event => { void selectAt(event).catch(failure) }
 window.addEventListener('resize', updateTransform)
 transform.onpointerdown = event => {
-  if (busy || selected < 0) return
+  if (busy || selected < 0 || event.button !== 0) return
   event.preventDefault(); stop()
   const p = project.placements[selected], xy = point(event)
   const dx = xy.x - p.x, dy = xy.y - p.y
   drag = {xy,x:p.x,y:p.y,scale:p.scale,rotation:p.rotation,
-    distance:Math.hypot(dx,dy), angle:Math.atan2(dy,dx), mode:event.target.dataset.mode || 'move'}
+    distance:Math.hypot(dx,dy), angle:Math.atan2(dy,dx), mode:event.target.dataset.mode || 'move', moved:false}
   transform.setPointerCapture(event.pointerId)
 }
 transform.onpointermove = event => {
   if (!drag || busy) return
   const p = project.placements[selected], xy = point(event)
+  if (Math.hypot(xy.x - drag.xy.x, xy.y - drag.xy.y) < 1 && !drag.moved) return
+  drag.moved = true
   if (drag.mode === 'rotate') {
     p.rotation = drag.rotation + (Math.atan2(xy.y - drag.y,xy.x - drag.x) - drag.angle) * 180 / Math.PI
   } else if (drag.mode === 'scale') {
@@ -317,9 +464,110 @@ transform.onpointermove = event => {
   } else { p.x = drag.x + xy.x - drag.xy.x; p.y = drag.y + xy.y - drag.xy.y }
   dirty = true; sync(); requestRender()
 }
-transform.onpointerup = transform.onpointercancel = () => { drag = null }
+transform.onpointerup = event => {
+  if (drag && !drag.moved && drag.mode === 'move') void selectAt(event).catch(failure)
+  drag = null
+}
+transform.onpointercancel = () => { drag = null }
+
+$('apply-all').onclick = () => {
+  if (busy || selected < 0) return
+  const source = project.placements[selected]
+  const keys = ['strength','transport','recovery','viscosity','cohesion','inertia','paint_recovery','paint_coverage','paint_layers']
+  for (const target of project.placements) for (const key of keys) {
+    if (source[key] === undefined) delete target[key]; else target[key] = source[key]
+  }
+  dirty = true; stop(); sync(); requestRender()
+}
+$('save-project').onclick = () => action(async () => {
+  if (!info) throw Error('Import a video first')
+  if (!window.desktop) throw Error('Project files require the desktop app')
+  const path = projectPath || (await choose('save-project'))[0]
+  if (!path) return
+  await window.desktop.saveProject(path, {format:'quantaframe-warper',version:1,project,frame:current,selected,selection:[...selection]})
+  projectPath = path; dirty = false; status(`Saved ${path}`)
+})
+$('open-project').onclick = () => action(async () => {
+  if (!window.desktop) throw Error('Project files require the desktop app')
+  const [path] = await choose('open-project'); if (!path) return
+  if (dirty && !confirm('Discard unsaved changes?')) return
+  const saved = await window.desktop.readProject(path)
+  if (saved.format !== 'quantaframe-warper' || saved.version !== 1 || !saved.project || !Number.isInteger(saved.frame) || saved.frame < 0) throw Error('Invalid project file')
+  const previous = project
+  project = saved.project
+  try {
+    await prepare()
+    current = Math.min(saved.frame, info.frames - 1)
+    selection = new Set((Array.isArray(saved.selection) ? saved.selection : []).filter(index => Number.isInteger(index) && index >= 0 && index < project.placements.length))
+    selected = selection.has(saved.selected) ? saved.selected : (selection.values().next().value ?? -1)
+    anchor = selected; sync(); requestRender()
+    projectPath = path; dirty = false; status(`Opened ${path}`)
+  } catch (error) { project = previous; await library(); throw error }
+})
+let folders = []
+function saveFolders() { void window.desktop.saveFolders(folders).catch(error => status(`Cannot save folders: ${error.message}`)) }
+async function addAsset(path) {
+  let name = Object.keys(project.assets).find(key => project.assets[key] === path)
+  if (!name) {
+    await api('asset',{path})
+    const base = path.split(/[\\/]/).pop(); name = base; let suffix = 2
+    while (name in project.assets) name = `${base} (${suffix++})`
+    project.assets[name] = path; dirty = true
+    await library()
+  }
+  return name
+}
+function folderNode(folder, root = false) {
+  const details = document.createElement('details'), summary = document.createElement('summary')
+  summary.textContent = folder.name || folder.path.split(/[\\/]/).filter(Boolean).pop() || folder.path
+  details.append(summary)
+  if (root) {
+    const remove = document.createElement('button'); remove.textContent = 'Remove folder'
+    remove.onclick = event => { event.preventDefault(); folders = folders.filter(path => path !== folder.path); saveFolders(); renderFolders() }
+    details.append(remove)
+  }
+  let loaded = false
+  details.ontoggle = async () => {
+    if (!details.open || loaded) return
+    try {
+      const entries = await window.desktop.listFolder(folder.path)
+      for (const entry of entries) {
+        if (entry.directory) details.append(folderNode(entry))
+        else {
+          const button = document.createElement('button'); button.textContent = entry.name; button.title = entry.path
+          button.draggable = true
+          button.ondragstart = event => event.dataTransfer.setData('application/x-qfw-path', entry.path)
+          button.onclick = () => action(async () => { await addAsset(entry.path); status(`Added ${entry.name} to PNG assets`) })
+          details.append(button)
+        }
+      }
+      loaded = true
+    } catch (error) { status(`Cannot open folder: ${error.message}`) }
+  }
+  if (root) details.open = true
+  return details
+}
+function renderFolders() {
+  $('folders').replaceChildren()
+  if (!window.desktop) return
+  for (const path of folders) $('folders').append(folderNode({path}, true))
+}
+$('add-folder').onclick = () => action(async () => {
+  if (!window.desktop) throw Error('Sticker folders require the desktop app')
+  const [path] = await choose('folder'); if (!path || folders.includes(path)) return
+  folders.push(path); saveFolders(); renderFolders()
+})
+if (window.desktop) window.desktop.readFolders().then(saved => {
+  folders = Array.isArray(saved) ? saved.filter(path => typeof path === 'string') : []
+  renderFolders()
+}).catch(error => status(`Cannot load folders: ${error.message}`))
+
 window.addEventListener('keydown', event => {
   if (['INPUT','TEXTAREA','SELECT'].includes(event.target.tagName)) return
+  if (event.key === 'Delete' || event.key === 'Backspace') {
+    if (selection.size) { event.preventDefault(); removeLayers(selection) }
+    return
+  }
   if (event.key === 'ArrowRight') { event.preventDefault(); seek(current + 1) }
   if (event.key === 'ArrowLeft') { event.preventDefault(); seek(current - 1) }
 })

@@ -44,19 +44,41 @@ class Placement:
     strength: float = 1
     transport: str = "warp"
     recovery: float = 0.15
+    viscosity: float = 0.55
+    cohesion: float = 0.25
+    inertia: float = 0.2
+    paint_recovery: float = 0
+    paint_coverage: str = "particles"
+    paint_layers: int = 1
+    brightness: float = 0
+    contrast: float = 1
+    saturation: float = 1
+    hue: float = 0
+    opacity: float = 1
 
     def __post_init__(self):
         if not isinstance(self.asset, str) or not self.asset:
             raise ValueError("asset must name an imported PNG")
         _integer("start", self.start, 0)
         _integer("duration", self.duration, 1)
+        _integer("paint_layers", self.paint_layers, 1)
+        if self.paint_layers > 8:
+            raise ValueError("paint_layers must be at most 8")
         for name in ("x", "y", "rotation", "strength"):
             _number(name, getattr(self, name))
         _number("scale", self.scale, 0.001, 100)
         _number("strength", self.strength, -20, 20)
-        if self.transport not in ("warp", "material", "pixels"):
-            raise ValueError("transport must be warp, material or pixels")
-        _number("recovery", self.recovery, 0, 1)
+        if self.transport not in ("warp", "material", "pixels", "paint"):
+            raise ValueError("transport must be warp, material, pixels or paint")
+        if self.paint_coverage not in ("particles", "motion"):
+            raise ValueError("paint_coverage must be particles or motion")
+        _number("brightness", self.brightness, -1, 1)
+        _number("contrast", self.contrast, 0, 2)
+        _number("saturation", self.saturation, 0, 2)
+        _number("hue", self.hue, -180, 180)
+        _number("opacity", self.opacity, 0, 1)
+        for name in ("recovery", "viscosity", "cohesion", "inertia", "paint_recovery"):
+            _number(name, getattr(self, name), 0, 1)
 
 
 @dataclass(frozen=True)

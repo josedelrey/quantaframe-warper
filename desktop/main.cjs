@@ -2,6 +2,7 @@
 const { app, BrowserWindow, dialog, ipcMain } = require('electron')
 const { spawn } = require('node:child_process')
 const path = require('node:path')
+const fs = require('node:fs/promises')
 const readline = require('node:readline')
 const {writeLog, forwardRenderer} = require('./logging.cjs')
 const development = !app.isPackaged
@@ -12,6 +13,18 @@ let quitting = false
 app.setName('Quantaframe Warper')
 ipcMain.handle('choose', async (event, kind) => {
   if (!window || event.sender !== window.webContents || new URL(event.senderFrame.url).origin !== backendOrigin) throw Error('Untrusted sender')
+  if (kind === 'folder') {
+    const result = await dialog.showOpenDialog(window, {properties:['openDirectory']})
+    return result.canceled ? [] : result.filePaths
+  }
+  if (kind === 'save-project') {
+    const result = await dialog.showSaveDialog(window, {defaultPath:'project.qfw.json', filters:[{name:'Quantaframe project', extensions:['json']}]})
+    return result.canceled ? [] : [result.filePath]
+  }
+  if (kind === 'open-project') {
+    const result = await dialog.showOpenDialog(window, {properties:['openFile'], filters:[{name:'Quantaframe project', extensions:['json']}]})
+    return result.canceled ? [] : result.filePaths
+  }
   if (kind === 'export') {
     const result = await dialog.showSaveDialog(window, {
       defaultPath: 'warped.mp4',
@@ -26,6 +39,34 @@ ipcMain.handle('choose', async (event, kind) => {
     filters: [{name:kind,extensions}]
   })
   return result.canceled ? [] : result.filePaths
+})
+function trusted(event) {
+  if (!window || event.sender !== window.webContents || new URL(event.senderFrame.url).origin !== backendOrigin) throw Error('Untrusted sender')
+}
+ipcMain.handle('read-project', async (event, file) => { trusted(event); return JSON.parse(await fs.readFile(file, 'utf8')) })
+ipcMain.handle('save-project', async (event, file, data) => {
+  trusted(event)
+  const temporary = `${file}.${process.pid}.tmp`
+  try { await fs.writeFile(temporary, JSON.stringify(data, null, 2) + '\n'); await fs.rename(temporary, file) }
+  finally { await fs.rm(temporary, {force:true}) }
+})
+ipcMain.handle('read-folders', async event => {
+  trusted(event)
+  try { return JSON.parse(await fs.readFile(path.join(app.getPath('userData'), 'sticker-folders.json'), 'utf8')) }
+  catch (error) { if (error.code === 'ENOENT') return []; throw error }
+})
+ipcMain.handle('save-folders', async (event, folders) => {
+  trusted(event)
+  if (!Array.isArray(folders) || folders.some(folder => typeof folder !== 'string')) throw Error('Invalid folders')
+  await fs.mkdir(app.getPath('userData'), {recursive:true})
+  await fs.writeFile(path.join(app.getPath('userData'), 'sticker-folders.json'), JSON.stringify(folders))
+})
+ipcMain.handle('list-folder', async (event, folder) => {
+  trusted(event)
+  const entries = await fs.readdir(folder, {withFileTypes:true})
+  return entries.filter(item => item.isDirectory() || (item.isFile() && /\.png$/i.test(item.name)))
+    .sort((a,b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
+    .map(item => ({name:item.name, path:path.join(folder,item.name), directory:item.isDirectory()}))
 })
 app.whenReady().then(() => {
   const root = path.resolve(__dirname, '..')

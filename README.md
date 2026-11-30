@@ -51,7 +51,8 @@ for the implications of `--no-sandbox`.
 1. Import a short video. Initial preparation decodes the entire clip and builds
    the codec analysis stream. Loading progress appears over the preview. A 4K
    phone clip can take several minutes to prepare.
-2. Import one or more PNGs, then scrub to the desired starting frame.
+2. Import PNGs or add sticker folders. Expand the folder tree and drag a PNG onto
+   the video, then scrub to the desired starting frame. Folder roots persist between launches.
 3. Drag an asset from the left panel onto the video. The drop position is its center.
 4. Drag the selected layer’s box to move it, its corners to scale, or its top
    handle to rotate. Numeric controls provide precise transforms.
@@ -61,16 +62,51 @@ for the implications of `--no-sandbox`.
 
 Frame indexes start at zero. Left and right arrows step one frame. Duration includes
 the placement frame and the layer disappears at `start + duration`. Layers composite
-in list order, with later placements on top. Positive rotation is clockwise.
+in list order, with the top row drawn on top. Shift-click selects a range of layers.
+Control-click or Command-click toggles individual layers. Drag layers to reorder
+the selection. Use the X to remove a layer or Delete to remove selected layers. Click a visible sticker in the preview to select it at the
+current frame. Positive rotation is clockwise.
 Strength 1 applies the full hybrid displacement, 0 freezes the layer, and negative
 values reverse displacement. Higher strengths amplify block artifacts.
 
-New desktop placements use **Material memory**, an experimental transport. A persistent mesh
+Each layer has independent brightness, contrast, saturation, hue and opacity controls
+in the left panel. Numeric settings also have sliders and editable values.
+Apply settings to all layers copies transport, motion and material settings from
+the selected layer. Timing, transforms and color remain independent.
+
+Use Save project and Open project to restore the video, layers, settings and playhead.
+Project files reference the original video and PNG paths, so keep those files in
+place when reopening a project. Sticker folder roots are application preferences
+and are independent of project files.
+
+New desktop placements use **Cloth** under **Material memory**. A persistent mesh
 keeps the original PNG texture through compression and overlapping folds. Motion
 reversal can expose hidden colors again. **Shape recovery** (0 to 1, default 0.15)
 adds soft neighbor constraints that smooth local distortion while following the
 overall compression and rotation. Set it to 0 for minimal recovery. A small minimum
 edge spacing remains to help collapsed regions unfold.
+
+Choose **Viscous paint** under **Material memory** for a fluid effect. Nearby
+particles share motion and can overlap or separate while retaining their original
+PNG colors. Adjust these settings while viewing a later frame to see the effect:
+
+| Control | Default | Higher values |
+| --- | --- | --- |
+| Viscosity | 0.55 | Nearby paint moves together more strongly. |
+| Cohesion | 0.25 | Loose paint gathers more readily into connected streaks. |
+| Inertia | 0.20 | Paint carries more momentum and changes direction more slowly. |
+| Particle layers | 1 | Adds subpixel copies that can separate and fill gaps. |
+| Shape recovery | 0 | Paint drifts toward its original arrangement when the video motion allows it. |
+
+The fluid controls range from 0 to 1. Particle layers ranges from 1 to 8.
+Copies stay hidden while they occupy the same output pixel as their original.
+More layers increase processing time and memory. Paint is a 2D effect driven by video motion.
+Each nontransparent PNG pixel keeps its own particle and color. Moved particles
+occupy one output pixel each. **Coverage** offers two options. **Particles only**
+shows the original sparse result. **Motion fill** also carries a nearest-neighbor
+coverage image along the video motion to fill gaps, with particles drawn on top.
+The coverage follows the video field, while viscosity, cohesion, inertia and shape
+recovery affect the particles. Large PNGs require more processing and memory.
 
 Select **Pixel memory** to move each nontransparent PNG pixel as an independent
 point. Overlapping points keep their colors and subpixel positions. The point
@@ -80,16 +116,16 @@ Pixel memory uses the same pull field as Original warp to carry forward coverage
 with one nearest color per screen pixel. Tracked points draw over that coverage
 in overlap order. This covers many gaps during expansion while keeping the
 hidden points independent.
-Shape recovery applies only to Material memory.
+Cloth and Viscous paint have independent Shape recovery settings.
 
 Select **Original warp** to use the previous cumulative raster effect.
 
 All transports use codec-only guidance during playback and hybrid optical-flow
-guidance when seeking, editing and exporting. Both memory modes draw original
-PNG colors. PNG transparency still blends with the background, and JPEG playback
-and MP4 encoding can introduce color changes. The overlap order is a 2D estimate
-based on motion direction, so visibility can change abruptly. Shape recovery can
-resist a real compression or cause drift.
+guidance when seeking, editing and exporting. The memory modes draw original
+PNG colors. PNG transparency blends with the background, and JPEG playback and
+MP4 encoding can introduce color changes. Cloth and Pixel memory estimate overlap
+order from motion direction, so visibility can change abruptly. Shape recovery
+can resist a real compression or cause drift.
 
 The desktop starts the repository's `.venv` Python directly. Set
 `QUANTAFRAME_PYTHON` to override the interpreter. For a browser fallback, run
@@ -150,7 +186,10 @@ with Engine(project.video) as engine:
 ```
 
 The Python API keeps the original warp by default. Pass `transport="material"`
-for Material memory or `transport="pixels"` for Pixel memory to a `Placement`.
+for Cloth, `transport="paint"` for Viscous paint, or `transport="pixels"` for
+Pixel memory to a `Placement`. Paint accepts `viscosity`, `cohesion`, `inertia`
+and `paint_recovery`, plus the integer `paint_layers` from 1 to 8. Set `paint_coverage="motion"` for motion fill. The default
+`"particles"` retains the original paint rendering.
 Set `recovery` to adjust shape recovery in Material memory.
 
 `Engine(..., progress=callback)` and

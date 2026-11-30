@@ -222,6 +222,10 @@ class Workbench:
                     + base64.b64encode(buffer.getvalue()).decode(),
                     "backend": self.engine.backend,
                 }
+            if method == "hit_test":
+                return {"index": self.engine.hit_test(
+                    project, data["frame"], data["x"], data["y"]
+                )}
             if method == "playback":
                 return self.engine.playback_frame(project, data["frame"])
             raise ValueError("Unknown method")

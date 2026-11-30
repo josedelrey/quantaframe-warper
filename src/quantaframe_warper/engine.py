@@ -28,13 +28,15 @@ from .flow import FlowGuide
 from .frames import read_background, save_gray
 from .material import Material
 from .motion import place, vector_field
+from .paint import ViscousPaint
 from .pixels import PixelMemory
 
 _CACHE_WORKERS = 3
 LOG = logging.getLogger(__name__)
 _PLAYBACK_MAX_EDGE = 960
 _PLAYBACK_JPEG_QUALITY = 88
-_POINT_TRANSPORTS = {"material": Material, "pixels": PixelMemory}
+_POINT_TRANSPORTS = {"material": Material, "pixels": PixelMemory, "paint": ViscousPaint}
+_POINT_LAYERS = tuple(_POINT_TRANSPORTS.values())
 _ROTATION_CODES = {
     90: cv2.ROTATE_90_COUNTERCLOCKWISE,
     180: cv2.ROTATE_180,
@@ -489,7 +491,7 @@ class Engine:
                             index, size, use_flow=use_flow, backend=backend
                         )
                     layer = replay.layers[key]
-                    if isinstance(layer, (Material, PixelMemory)):
+                    if isinstance(layer, _POINT_LAYERS):
                         layer.advance(field, p.strength)
                     else:
                         replay.layers[key] = backend.warp(layer, field, p.strength)
@@ -498,10 +500,57 @@ class Engine:
         replay.frame = frame
         replay.project = signature
         return [
-            layer.render() if isinstance(layer, (Material, PixelMemory)) else layer
+            self._adjust_layer(
+                layer.render() if isinstance(layer, _POINT_LAYERS) else layer,
+                project.placements[k], backend,
+            )
             for k in sorted(replay.layers)
             for layer in (replay.layers[k],)
         ]
+
+    @staticmethod
+    def _adjust_layer(layer, placement, backend):
+        if (placement.brightness, placement.contrast, placement.saturation,
+                placement.hue, placement.opacity) == (0, 1, 1, 0, 1):
+            return layer
+        xp = backend.cp if backend.is_cuda else np
+        alpha = layer[..., 3:4]
+        rgb = layer[..., :3] / xp.maximum(alpha, 1e-8)
+        if placement.hue:
+            angle = np.deg2rad(placement.hue)
+            c, s = np.cos(angle), np.sin(angle)
+            diagonal = np.float32((1 + 2 * c) / 3)
+            off_diagonal = (1 - c) / 3
+            positive = np.float32(off_diagonal + s / np.sqrt(3))
+            negative = np.float32(off_diagonal - s / np.sqrt(3))
+            red, green, blue = (rgb[..., i] for i in range(3))
+            rgb = xp.stack(
+                (
+                    diagonal * red + negative * green + positive * blue,
+                    positive * red + diagonal * green + negative * blue,
+                    negative * red + positive * green + diagonal * blue,
+                ),
+                axis=-1,
+            )
+        luminance = rgb[..., 0:1] * .2126 + rgb[..., 1:2] * .7152 + rgb[..., 2:3] * .0722
+        rgb = luminance + (rgb - luminance) * placement.saturation
+        rgb = xp.clip((rgb - .5) * placement.contrast + .5 + placement.brightness, 0, 1)
+        result = xp.empty_like(layer)
+        result[..., 3:4] = alpha * placement.opacity
+        result[..., :3] = rgb * result[..., 3:4]
+        return result
+
+    def hit_test(self, project, frame, x, y):
+        self._advance_layers(project, frame, self._replay, (self.width, self.height))
+        if not (0 <= x < self.width and 0 <= y < self.height):
+            return None
+        for key in sorted(self._replay.layers, reverse=True):
+            layer = self._replay.layers[key]
+            pixels = layer.render() if isinstance(layer, _POINT_LAYERS) else layer
+            alpha = pixels[int(y), int(x), 3]
+            if float(alpha) * project.placements[key].opacity > 0.01:
+                return key
+        return None
 
     def export(self, project, output, *, progress=None, encoder=None):
         """Export silent H.264 MP4 atomically. The source is never overwritten."""

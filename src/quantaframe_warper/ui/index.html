@@ -2,14 +2,27 @@
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quantaframe Warper</title></head>
 <body>
-<header><strong>QUANTAFRAME / WARPER</strong><span>codec motion laboratory</span><label class="backend-control">Backend<select id="processing-backend" disabled><option value="cpu">CPU</option><option value="cuda">GPU</option></select></label><button id="video">Import video</button><button id="assets">Import PNGs</button><button id="export">Export MP4</button></header>
+<header><strong>QUANTAFRAME / WARPER</strong><span>codec motion laboratory</span><label class="backend-control">Backend<select id="processing-backend" disabled><option value="cpu">CPU</option><option value="cuda">GPU</option></select></label><button id="open-project">Open project</button><button id="save-project">Save project</button><button id="video">Import video</button><button id="assets">Import PNGs</button><button id="export">Export MP4</button></header>
 <main>
-<aside><h3>PNG assets</h3><p>Drag onto the frame to place.</p><div id="library"></div><h3>Layers</h3><div id="layers"></div><button id="remove">Remove selected</button></aside>
+<aside><h3>Sticker folders</h3><button id="add-folder">Add folder</button><div id="folders"></div><h3>PNG assets</h3><p>Drag onto the frame to place.</p><div id="library"></div><h3>Layers</h3><div id="layers"></div><h3>Color</h3>
+<label>Brightness<input id="brightness" type="number" min="-1" max="1" step="0.05"></label>
+<label>Contrast<input id="contrast" type="number" min="0" max="2" step="0.05"></label>
+<label>Saturation<input id="saturation" type="number" min="0" max="2" step="0.05"></label>
+<label>Hue (degrees)<input id="hue" type="number" min="-180" max="180" step="5"></label>
+<label>Opacity<input id="opacity" type="number" min="0" max="1" step="0.05"></label></aside>
 <section id="viewer"><div id="stage"><canvas id="preview" width="960" height="540"></canvas><div id="transform" hidden><div class="outline"></div><button class="handle corner nw" data-mode="scale" aria-label="Scale"></button><button class="handle corner ne" data-mode="scale" aria-label="Scale"></button><button class="handle corner sw" data-mode="scale" aria-label="Scale"></button><button class="handle corner se" data-mode="scale" aria-label="Scale"></button><button class="handle rotate" data-mode="rotate" aria-label="Rotate"></button></div><div id="empty">Import a video to begin</div></div><div id="transport"><button id="back">◀</button><button id="play">Play</button><button id="next">▶</button><input id="timeline" type="range" min="0" max="0" value="0" step="1"><input id="frame" type="number" min="0" value="0"><span id="time">/ 0</span></div><progress id="export-progress" max="100" value="0" hidden></progress><p id="status" role="status">Ready. Preview and export use the Python engine.</p></section>
 <aside><h3>Selected placement</h3><p>Transform at the placement's start frame. Drag the box to move, its corners to scale, or the top handle to rotate.</p><label>Start frame<input id="start" type="number" min="0" step="1"></label><label>Duration (frames)<input id="duration" type="number" min="1" step="1"></label><label>Center X<input id="x" type="number" step="1"></label><label>Center Y<input id="y" type="number" step="1"></label><label>Scale<input id="scale" type="number" min="0.001" max="100" step="0.05"></label><label>Rotation (degrees)<input id="rotation" type="number" step="1"></label>
-<label>Transport<select id="transport-mode"><option value="material">Material memory</option><option value="pixels">Pixel memory</option><option value="warp">Original warp</option></select></label>
+<label>Transport<select id="transport-mode"><optgroup label="Material memory"><option value="material">Cloth</option><option value="paint">Viscous paint</option></optgroup><option value="pixels">Pixel memory</option><option value="warp">Original warp</option></select></label>
 <p id="transport-help" hidden></p>
-<label>Shape recovery<input id="recovery" type="number" min="0" max="1" step="0.05"></label><label>Motion strength<input id="strength" type="number" min="-20" max="20" step="0.1"></label><p id="analysis">Analysis: H.264, P-only, one reference. Intra blocks hold. Export is silent.</p></aside>
+<div id="paint-settings" hidden>
+<label title="Number of particle layers per source pixel">Particle layers<input id="paint_layers" type="number" min="1" max="8" step="1"></label>
+<label title="Choose how gaps between paint particles are handled">Coverage<select id="paint-coverage"><option value="particles">Particles only</option><option value="motion">Motion fill</option></select></label>
+<label title="How strongly nearby paint moves together">Viscosity<input id="viscosity" type="number" min="0" max="1" step="0.05"></label>
+<label title="How strongly loose paint gathers into streaks">Cohesion<input id="cohesion" type="number" min="0" max="1" step="0.05"></label>
+<label title="How long paint carries momentum when video motion changes">Inertia<input id="inertia" type="number" min="0" max="1" step="0.05"></label>
+</div>
+<label title="How strongly the material recovers its shape">Shape recovery<input id="recovery" type="number" min="0" max="1" step="0.05"></label><label>Motion strength<input id="strength" type="number" min="-20" max="20" step="0.1"></label>
+<button id="apply-all">Apply settings to all layers</button><p>Copies transport, motion and material settings.</p><p id="analysis">Analysis: H.264, P-only, one reference. Intra blocks hold. Export is silent.</p></aside>
 </main>
 <script src="/app.js" defer></script>
 </body></html>

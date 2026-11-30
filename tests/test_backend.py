@@ -3,6 +3,7 @@
 import os
 from dataclasses import replace
 from fractions import Fraction
+from io import BytesIO
 from types import SimpleNamespace
 
 import av
@@ -14,7 +15,7 @@ from PIL import Image
 from quantaframe_warper import Engine, Placement, Project
 from quantaframe_warper import backend as backend_module
 from quantaframe_warper import encoding as encoding_module
-from quantaframe_warper.backend import CUDABackend, CUDAField, get_backend
+from quantaframe_warper.backend import CPUBackend, CUDABackend, CUDAField, get_backend
 from quantaframe_warper.encoding import select_encoder
 from quantaframe_warper.flow import merge_fields
 from quantaframe_warper.material import Material, advance_points
@@ -93,6 +94,35 @@ def test_nvenc_probe_failure_falls_back_before_export(monkeypatch):
     with pytest.raises(ValueError, match="Encoder"):
         select_encoder("invalid", *args)
     select_encoder.cache_clear()
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"opacity": 0.4},
+        {"brightness": 0.2},
+        {"contrast": 1.4},
+        {"saturation": 0.2},
+        {"hue": 120},
+        {"brightness": -0.1, "contrast": 1.3, "saturation": 0.5,
+         "hue": -67, "opacity": 0.6},
+    ],
+)
+def test_cuda_color_adjustments_match_cpu_without_blas(cuda, settings):
+    rng = np.random.default_rng(42)
+    layer = rng.random((8, 12, 4), dtype=np.float32)
+    layer[..., :3] *= layer[..., 3:4]
+    placement = Placement("red", **settings)
+    expected = Engine._adjust_layer(layer, placement, CPUBackend())
+    actual = Engine._adjust_layer(cuda.upload(layer), placement, cuda)
+    np.testing.assert_allclose(cuda.cp.asnumpy(actual), expected, atol=2e-6)
+
+
+def test_hue_rotation_and_transparent_pixels():
+    layer = np.array([[[1, 0, 0, 1], [0, 0, 0, 0]]], dtype=np.float32)
+    actual = Engine._adjust_layer(layer, Placement("red", hue=120), CPUBackend())
+    np.testing.assert_allclose(actual[0, 0], [0, 1, 0, 1], atol=1e-6)
+    np.testing.assert_array_equal(actual[0, 1], [0, 0, 0, 0])
 
 
 @pytest.mark.parametrize("strength", [-1, 0, 0.5, 1])
@@ -183,16 +213,34 @@ def test_cuda_material_retains_colors_after_compression_and_reversal(cuda, tmp_p
     np.testing.assert_array_equal(cuda.cp.asnumpy(material.render()), initial)
 
 
-@pytest.mark.parametrize("transport", ["warp", "material", "pixels"])
+@pytest.mark.parametrize(
+    "transport,coverage",
+    [
+        ("warp", "particles"),
+        ("material", "particles"),
+        ("pixels", "particles"),
+        ("paint", "particles"),
+        ("paint", "motion"),
+    ],
+)
 @pytest.mark.parametrize("media", [(192, 128)], indirect=True)
 def test_cuda_engine_seeking_preview_and_nvenc_vfr_export(
-    cuda, media, tmp_path, transport
+    cuda, media, tmp_path, transport, coverage
 ):
     video, asset = media
     project = Project(
         str(video),
         {"red": str(asset)},
-        (Placement("red", x=32, y=32, transport=transport),),
+        (
+            Placement(
+                "red",
+                x=32,
+                y=32,
+                transport=transport,
+                paint_recovery=0.65,
+                paint_coverage=coverage,
+            ),
+        ),
     )
     cache = tmp_path / "cache"
     with Engine(video, cache_dir=cache, backend="cpu", playback=True) as cpu:
@@ -253,3 +301,25 @@ def test_cuda_pixel_collisions_match_source_order_and_reversal(
     cpu.points[:] = cpu.start
     gpu.points[:] = gpu.start
     np.testing.assert_array_equal(cuda.cp.asnumpy(gpu.render()), cpu.render())
+
+
+def test_cuda_adjusted_layer_render_playback_and_export(cuda, media, tmp_path):
+    video, asset = media
+    placement = Placement(
+        "red", x=32, y=32, strength=0, brightness=0.1, contrast=1.2,
+        saturation=0.6, hue=75, opacity=0.5,
+    )
+    project = Project(str(video), {"red": str(asset)}, (placement,))
+    with Engine(video, backend="cpu", playback=True) as cpu:
+        expected = cpu.render(project, 3)
+    with Engine(video, backend="cuda", playback=True) as gpu:
+        actual = gpu.render(project, 3)
+        np.testing.assert_allclose(actual, expected, atol=1)
+        with Image.open(BytesIO(gpu.playback_frame(project, 3))) as preview:
+            assert preview.size == (gpu.width, gpu.height)
+        output = tmp_path / "adjusted.mp4"
+        gpu.export(project, output, encoder="libx264")
+        with av.open(str(output)) as source:
+            frames = list(source.decode(video=0))
+        assert len(frames) == gpu.count
+        assert np.abs(frames[3].to_ndarray(format="rgb24").astype(float) - expected).mean() < 15

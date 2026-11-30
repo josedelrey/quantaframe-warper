@@ -249,3 +249,20 @@ def test_rotated_variable_rate_phone_video_preserves_pixels_and_timing(tmp_path)
             96,
             0,
         )
+
+
+def test_layer_adjustments_order_and_hit_testing(media):
+    video, asset = media
+    bottom = Placement("red", x=30, y=30, strength=0)
+    top = replace(bottom, opacity=0.5, saturation=0)
+    project = Project(str(video), {"red": str(asset)}, (bottom, top))
+    with Engine(video, backend="cpu") as engine:
+        assert engine.hit_test(project, 0, 30, 30) == 1
+        assert engine.hit_test(project, 0, 0, 0) is None
+        result = engine.render(project, 0)
+        # A half-opaque desaturated red lies above the opaque red layer.
+        assert result[30, 30].tolist() == [155, 27, 27]
+        hidden = replace(project, placements=(bottom, replace(top, opacity=0)))
+        assert engine.hit_test(hidden, 0, 30, 30) == 0
+        assert engine.render(hidden, 0)[30, 30].tolist() == [255, 0, 0]
+        assert Project.from_dict(project.to_dict()) == project
